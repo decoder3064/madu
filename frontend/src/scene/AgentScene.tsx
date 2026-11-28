@@ -8,6 +8,7 @@ import { RouteTile } from '../hooks/parseRoutesMessage'
 import { viewYaw } from '../hooks/viewRotation'
 import { PLAYER_TARGET } from '../CameraPicker'
 import { landRectangles } from './landRectangles'
+import { toonMaterial } from './houseStyle'
 
 const SEA_LEVEL = -0.4
 const ISLAND_DEPTH = 3
@@ -34,17 +35,6 @@ const SKY_COLOR = 0xa8d4ef
 const GRASS_COLOR = 0x6a9a4f
 const SUN_COLOR = 0xffe0b0
 
-// Brightness steps every surface snaps to: shadow, mid, lit.
-const TOON_STEPS = new THREE.DataTexture(new Uint8Array([90, 170, 255]), 3, 1, THREE.RedFormat)
-TOON_STEPS.minFilter = THREE.NearestFilter
-TOON_STEPS.magFilter = THREE.NearestFilter
-TOON_STEPS.generateMipmaps = false
-TOON_STEPS.needsUpdate = true
-
-// Front faces cast shadows so a shadow starts right at a wall's base instead of leaving a lit seam.
-function toonMaterial(color: number): THREE.MeshToonMaterial {
-  return new THREE.MeshToonMaterial({ color, gradientMap: TOON_STEPS, shadowSide: THREE.FrontSide })
-}
 
 const WATER_BANDS = 5.0
 // Sparkles appear only where the waves are higher than this, on a 0 to 1 scale.
