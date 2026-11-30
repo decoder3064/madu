@@ -9,8 +9,11 @@ import { viewYaw } from '../hooks/viewRotation'
 import { PLAYER_TARGET } from '../CameraPicker'
 import { landRectangles } from './landRectangles'
 import { toonMaterial } from './houseStyle'
+import { planScenery } from './scenery'
+import { buildSceneryMeshes } from './sceneryMeshes'
 
 const SEA_LEVEL = -0.4
+const SCENERY_SEED = 20261130
 const ISLAND_DEPTH = 3
 const DIRT_COLOR = 0x7a5a3c
 
@@ -19,7 +22,7 @@ const KIND_STYLES: Record<string, { color: number; height: number; lift: number 
   zone: { color: 0xd9c38c, height: 0, lift: 0.01 },
   water: { color: 0x2b6cb0, height: 0, lift: SEA_LEVEL },
   dock: { color: 0x8b5a2b, height: 0, lift: 0.03 },
-  forest: { color: 0x1f4d2b, height: 1.5, lift: 0 },
+  forest: { color: 0x2e5e33, height: 0, lift: 0.005 },
   building: { color: 0x8a8a8a, height: 2, lift: 0 },
   landmark: { color: 0xc4c4c4, height: 3, lift: 0 },
 }
@@ -317,6 +320,8 @@ export function AgentScene({
   const followTargetRef = useRef(followTarget)
   const onFollowChangeRef = useRef(onFollowChange)
   const zoomLevelRef = useRef(zoomLevel)
+  const sceneryMeshesRef = useRef<THREE.InstancedMesh[]>([])
+  const sceneryStartedRef = useRef(false)
   const perfRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -834,6 +839,8 @@ export function AgentScene({
       for (const { element } of townLabelsRef.current) element.remove()
       townLabelsRef.current = []
       routeLinesRef.current = []
+      sceneryMeshesRef.current = []
+      sceneryStartedRef.current = false
       gridLinesRef.current = null
     }
   }, [])
@@ -1002,6 +1009,21 @@ export function AgentScene({
       Object.assign(label.style, LABEL_STYLE)
       labelLayer.appendChild(label)
       townLabelsRef.current.push({ entity, element: label })
+    }
+
+    if (town.length > 0 && !sceneryStartedRef.current) {
+      sceneryStartedRef.current = true
+      const placements = planScenery(town, gridWidth, gridHeight, SCENERY_SEED)
+      buildSceneryMeshes(placements)
+        .then((meshes) => {
+          // The scene may have been torn down while the models were loading.
+          if (sceneRef.current !== scene) return
+          for (const mesh of meshes) {
+            scene.add(mesh)
+            sceneryMeshesRef.current.push(mesh)
+          }
+        })
+        .catch((error) => console.error('Scenery failed to load', error))
     }
   }, [town])
 
