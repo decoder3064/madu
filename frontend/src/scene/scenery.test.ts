@@ -41,6 +41,11 @@ describe('planScenery', () => {
     }
   })
 
+  it('keeps decorations to a few hundred pieces at most', () => {
+    const decorations = planScenery(TOWN, 100, 100, 7).filter((p) => p.kind !== 'tree')
+    expect(decorations.length).toBeLessThan(300)
+  })
+
   it('uses every kind of decoration on a large open map', () => {
     const kinds = new Set(planScenery([], 200, 200, 3).map((p) => p.kind))
     for (const kind of ['grass', 'flower', 'bush', 'fern', 'rock']) expect(kinds.has(kind as never)).toBe(true)
