@@ -39,6 +39,10 @@ export async function loadCharacter(look: string): Promise<{ model: THREE.Object
   const gltf = await loadModel(`${CHARACTERS}/${look}.glb`)
   const model = copyModel(gltf)
   applyHouseStyle(model)
+  // Characters use a contact shadow instead; the sun shadow lands too far from such small feet.
+  model.traverse((child) => {
+    child.castShadow = false
+  })
   fitToHeight(model, CHARACTER_HEIGHT)
   const mixer = new THREE.AnimationMixer(model)
   const idle = mixer.clipAction(THREE.AnimationClip.findByName(gltf.animations, 'idle'))
@@ -54,4 +58,20 @@ export function setWalking(rig: CharacterRig, walking: boolean): void {
   const to = walking ? rig.walk : rig.idle
   to.reset().play()
   from.crossFadeTo(to, BLEND_SECONDS, false)
+}
+
+const CONTACT_SHADOW_GEOMETRY = new THREE.CircleGeometry(0.28, 12)
+const CONTACT_SHADOW_MATERIAL = new THREE.MeshBasicMaterial({
+  color: 0x000000,
+  transparent: true,
+  opacity: 0.35,
+  depthWrite: false,
+})
+
+export function makeContactShadow(): THREE.Mesh {
+  const shadow = new THREE.Mesh(CONTACT_SHADOW_GEOMETRY, CONTACT_SHADOW_MATERIAL)
+  shadow.rotation.x = -Math.PI / 2
+  // Just above the plaza and beach floors so it never flickers against them.
+  shadow.position.y = 0.02
+  return shadow
 }

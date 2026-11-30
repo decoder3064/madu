@@ -11,7 +11,7 @@ import { landRectangles } from './landRectangles'
 import { toonMaterial } from './houseStyle'
 import { planScenery } from './scenery'
 import { buildSceneryMeshes } from './sceneryMeshes'
-import { CharacterRig, PLAYER_LOOK, loadCharacter, lookFor, setWalking } from './characters'
+import { CharacterRig, PLAYER_LOOK, loadCharacter, lookFor, makeContactShadow, setWalking } from './characters'
 
 const SEA_LEVEL = -0.4
 const SCENERY_SEED = 20261130
@@ -925,6 +925,7 @@ export function AgentScene({
       if (!body) {
         const created = new THREE.Group()
         created.position.set(agent.x + 0.5, GROUND_HEIGHT, agent.y + 0.5)
+        created.add(makeContactShadow())
         scene.add(created)
         meshesRef.current.set(agent.id, created)
         body = created
@@ -957,6 +958,7 @@ export function AgentScene({
     if (!body) {
       const created = new THREE.Group()
       created.position.set(player.x + 0.5, GROUND_HEIGHT, player.y + 0.5)
+      created.add(makeContactShadow())
       scene.add(created)
       playerMeshRef.current = created
       body = created
