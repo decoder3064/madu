@@ -7,3 +7,6 @@ node_modules/
 .env
 dist/
 *.tsbuildinfo
+
+# Full downloaded model packs; only the models we use are copied into frontend/public/models
+asset-packs/

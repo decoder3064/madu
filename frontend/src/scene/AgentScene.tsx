@@ -8,8 +8,13 @@ import { RouteTile } from '../hooks/parseRoutesMessage'
 import { viewYaw } from '../hooks/viewRotation'
 import { PLAYER_TARGET } from '../CameraPicker'
 import { landRectangles } from './landRectangles'
+import { toonMaterial } from './houseStyle'
+import { planScenery } from './scenery'
+import { buildSceneryMeshes } from './sceneryMeshes'
+import { CharacterRig, PLAYER_LOOK, loadCharacter, lookFor, makeContactShadow, setWalking } from './characters'
 
 const SEA_LEVEL = -0.4
+const SCENERY_SEED = 20261130
 const ISLAND_DEPTH = 3
 const DIRT_COLOR = 0x7a5a3c
 
@@ -18,7 +23,7 @@ const KIND_STYLES: Record<string, { color: number; height: number; lift: number 
   zone: { color: 0xd9c38c, height: 0, lift: 0.01 },
   water: { color: 0x2b6cb0, height: 0, lift: SEA_LEVEL },
   dock: { color: 0x8b5a2b, height: 0, lift: 0.03 },
-  forest: { color: 0x1f4d2b, height: 1.5, lift: 0 },
+  forest: { color: 0x2e5e33, height: 0, lift: 0.005 },
   building: { color: 0x8a8a8a, height: 2, lift: 0 },
   landmark: { color: 0xc4c4c4, height: 3, lift: 0 },
 }
@@ -34,17 +39,6 @@ const SKY_COLOR = 0xa8d4ef
 const GRASS_COLOR = 0x6a9a4f
 const SUN_COLOR = 0xffe0b0
 
-// Brightness steps every surface snaps to: shadow, mid, lit.
-const TOON_STEPS = new THREE.DataTexture(new Uint8Array([90, 170, 255]), 3, 1, THREE.RedFormat)
-TOON_STEPS.minFilter = THREE.NearestFilter
-TOON_STEPS.magFilter = THREE.NearestFilter
-TOON_STEPS.generateMipmaps = false
-TOON_STEPS.needsUpdate = true
-
-// Front faces cast shadows so a shadow starts right at a wall's base instead of leaving a lit seam.
-function toonMaterial(color: number): THREE.MeshToonMaterial {
-  return new THREE.MeshToonMaterial({ color, gradientMap: TOON_STEPS, shadowSide: THREE.FrontSide })
-}
 
 const WATER_BANDS = 5.0
 // Sparkles appear only where the waves are higher than this, on a 0 to 1 scale.
@@ -117,33 +111,36 @@ outgoingLight = mix(outgoingLight, vec3(1.0), sparkle * clamp(brightness * 1.5, 
   return material
 }
 
-const BODY_HEIGHT = 0.5
+const GROUND_HEIGHT = 0
 // Matches the server: one tile per 0.5-second tick.
 const MIN_GLIDE_SPEED = 2
 const CATCH_UP_RATE = 6
 const SNAP_DISTANCE = 4
-const BOB_SPEED = 14
-const BOB_HEIGHT = 0.12
+// Brief pauses between tiles shorter than this don't count as stopping.
+const WALK_HOLD_SECONDS = 0.25
 const glideDirection = new THREE.Vector3()
 
-function glide(mesh: THREE.Mesh, delta: number, time: number) {
-  const target = mesh.userData.target as THREE.Vector3 | undefined
-  if (!target) return
-  glideDirection.set(target.x - mesh.position.x, 0, target.z - mesh.position.z)
+function glide(object: THREE.Object3D, delta: number): boolean {
+  const target = object.userData.target as THREE.Vector3 | undefined
+  if (!target) return false
+  glideDirection.set(target.x - object.position.x, 0, target.z - object.position.z)
   const distance = glideDirection.length()
   if (distance > SNAP_DISTANCE) {
-    mesh.position.set(target.x, BODY_HEIGHT, target.z)
-    return
+    object.position.set(target.x, GROUND_HEIGHT, target.z)
+    return false
   }
+  if (distance < 0.001) return false
   const speed = Math.max(MIN_GLIDE_SPEED, distance * CATCH_UP_RATE)
   const step = Math.min(distance, speed * delta)
-  if (distance > 0) {
-    mesh.position.addScaledVector(glideDirection.normalize(), step)
-  }
-  const stillMoving = distance - step > 0.001
-  mesh.position.y = stillMoving
-    ? BODY_HEIGHT + Math.abs(Math.sin(time * BOB_SPEED)) * BOB_HEIGHT
-    : BODY_HEIGHT
+  object.rotation.y = Math.atan2(glideDirection.x, glideDirection.z)
+  object.position.addScaledVector(glideDirection.normalize(), step)
+  return true
+}
+
+function isWalking(object: THREE.Object3D, moved: boolean, time: number): boolean {
+  if (moved) object.userData.lastMoved = time
+  const lastMoved = object.userData.lastMoved as number | undefined
+  return lastMoved !== undefined && time - lastMoved < WALK_HOLD_SECONDS
 }
 
 // Screen pixels per art pixel. Higher is chunkier.
@@ -319,14 +316,18 @@ export function AgentScene({
   const mountRef = useRef<HTMLDivElement>(null)
   const sceneRef = useRef<THREE.Scene | null>(null)
   const overlaySceneRef = useRef<THREE.Scene | null>(null)
-  const meshesRef = useRef<Map<string, THREE.Mesh>>(new Map())
-  const playerMeshRef = useRef<THREE.Mesh | null>(null)
+  const meshesRef = useRef<Map<string, THREE.Object3D>>(new Map())
+  const playerMeshRef = useRef<THREE.Object3D | null>(null)
+  const rigsRef = useRef<Map<string, CharacterRig>>(new Map())
+  const playerRigRef = useRef<CharacterRig | null>(null)
   const townMeshesRef = useRef<Map<string, THREE.Mesh>>(new Map())
   const townLabelsRef = useRef<{ entity: TownEntity; element: HTMLDivElement }[]>([])
   const labelLayerRef = useRef<HTMLDivElement>(null)
   const followTargetRef = useRef(followTarget)
   const onFollowChangeRef = useRef(onFollowChange)
   const zoomLevelRef = useRef(zoomLevel)
+  const sceneryMeshesRef = useRef<THREE.InstancedMesh[]>([])
+  const sceneryStartedRef = useRef(false)
   const perfRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -480,7 +481,7 @@ export function AgentScene({
       const rect = mount.getBoundingClientRect()
       const x = event.clientX - rect.left
       const y = event.clientY - rect.top
-      const candidates: [string, THREE.Mesh][] = Array.from(meshesRef.current.entries())
+      const candidates: [string, THREE.Object3D][] = Array.from(meshesRef.current.entries())
       if (playerMeshRef.current) candidates.push([PLAYER_TARGET, playerMeshRef.current])
 
       let picked: string | null = null
@@ -735,11 +736,23 @@ export function AgentScene({
         updateCameraFrame()
       }
       WATER_TIME.value = clock.elapsedTime
-      for (const mesh of meshesRef.current.values()) {
-        glide(mesh, delta, clock.elapsedTime)
+      const time = clock.elapsedTime
+      for (const [id, body] of meshesRef.current) {
+        const walking = isWalking(body, glide(body, delta), time)
+        const rig = rigsRef.current.get(id)
+        if (rig) {
+          setWalking(rig, walking)
+          rig.mixer.update(delta)
+        }
       }
-      if (playerMeshRef.current) {
-        glide(playerMeshRef.current, delta, clock.elapsedTime)
+      const playerBody = playerMeshRef.current
+      if (playerBody) {
+        const walking = isWalking(playerBody, glide(playerBody, delta), time)
+        const rig = playerRigRef.current
+        if (rig) {
+          setWalking(rig, walking)
+          rig.mixer.update(delta)
+        }
       }
 
       const followed = followedMesh()
@@ -840,10 +853,14 @@ export function AgentScene({
       overlaySceneRef.current = null
       meshesRef.current.clear()
       playerMeshRef.current = null
+      rigsRef.current.clear()
+      playerRigRef.current = null
       townMeshesRef.current.clear()
       for (const { element } of townLabelsRef.current) element.remove()
       townLabelsRef.current = []
       routeLinesRef.current = []
+      sceneryMeshesRef.current = []
+      sceneryStartedRef.current = false
       gridLinesRef.current = null
     }
   }, [])
@@ -899,21 +916,29 @@ export function AgentScene({
       if (!seenIds.has(id)) {
         scene.remove(mesh)
         meshesRef.current.delete(id)
+        rigsRef.current.delete(id)
       }
     }
 
     for (const agent of agents) {
-      let mesh = meshesRef.current.get(agent.id)
-      if (!mesh) {
-        const geometry = new THREE.IcosahedronGeometry(0.4, 0)
-        const material = toonMaterial(0xe8a87c)
-        mesh = new THREE.Mesh(geometry, material)
-        mesh.castShadow = true
-        scene.add(mesh)
-        meshesRef.current.set(agent.id, mesh)
-        mesh.position.set(agent.x + 0.5, BODY_HEIGHT, agent.y + 0.5)
+      let body = meshesRef.current.get(agent.id)
+      if (!body) {
+        const created = new THREE.Group()
+        created.position.set(agent.x + 0.5, GROUND_HEIGHT, agent.y + 0.5)
+        created.add(makeContactShadow())
+        scene.add(created)
+        meshesRef.current.set(agent.id, created)
+        body = created
+        loadCharacter(lookFor(agent.id))
+          .then(({ model, rig }) => {
+            // Skip if this villager was removed or the scene rebuilt while the model loaded.
+            if (meshesRef.current.get(agent.id) !== created) return
+            created.add(model)
+            rigsRef.current.set(agent.id, rig)
+          })
+          .catch((error) => console.error('Villager model failed to load', error))
       }
-      mesh.userData.target = new THREE.Vector3(agent.x + 0.5, BODY_HEIGHT, agent.y + 0.5)
+      body.userData.target = new THREE.Vector3(agent.x + 0.5, GROUND_HEIGHT, agent.y + 0.5)
     }
   }, [agents])
 
@@ -929,17 +954,23 @@ export function AgentScene({
       return
     }
 
-    let mesh = playerMeshRef.current
-    if (!mesh) {
-      const geometry = new THREE.TetrahedronGeometry(0.5, 0)
-      const material = toonMaterial(0xffff00)
-      mesh = new THREE.Mesh(geometry, material)
-      mesh.castShadow = true
-      scene.add(mesh)
-      playerMeshRef.current = mesh
-      mesh.position.set(player.x + 0.5, BODY_HEIGHT, player.y + 0.5)
+    let body = playerMeshRef.current
+    if (!body) {
+      const created = new THREE.Group()
+      created.position.set(player.x + 0.5, GROUND_HEIGHT, player.y + 0.5)
+      created.add(makeContactShadow())
+      scene.add(created)
+      playerMeshRef.current = created
+      body = created
+      loadCharacter(PLAYER_LOOK)
+        .then(({ model, rig }) => {
+          if (playerMeshRef.current !== created) return
+          created.add(model)
+          playerRigRef.current = rig
+        })
+        .catch((error) => console.error('Player model failed to load', error))
     }
-    mesh.userData.target = new THREE.Vector3(player.x + 0.5, BODY_HEIGHT, player.y + 0.5)
+    body.userData.target = new THREE.Vector3(player.x + 0.5, GROUND_HEIGHT, player.y + 0.5)
   }, [player])
 
   useEffect(() => {
@@ -1012,6 +1043,21 @@ export function AgentScene({
       Object.assign(label.style, LABEL_STYLE)
       labelLayer.appendChild(label)
       townLabelsRef.current.push({ entity, element: label })
+    }
+
+    if (town.length > 0 && !sceneryStartedRef.current) {
+      sceneryStartedRef.current = true
+      const placements = planScenery(town, gridWidth, gridHeight, SCENERY_SEED)
+      buildSceneryMeshes(placements)
+        .then((meshes) => {
+          // The scene may have been torn down while the models were loading.
+          if (sceneRef.current !== scene) return
+          for (const mesh of meshes) {
+            scene.add(mesh)
+            sceneryMeshesRef.current.push(mesh)
+          }
+        })
+        .catch((error) => console.error('Scenery failed to load', error))
     }
   }, [town])
 
